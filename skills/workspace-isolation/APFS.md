@@ -145,6 +145,29 @@ To estimate filesystem overhead, a separate, private APFS disk image held the sa
 
 The post-build dependency tree cost about 24.8 MiB in filesystem records even though APFS reported zero private file data at creation. Build tools can rewrite many files later. A shared writable directory symlink would allow changes to reach the original checkout. Reusing project caches also requires checking embedded absolute paths, secrets and compatibility with the selected commit.
 
+### TypeScript benchmark
+
+We tested [AgentIsolation 426d192](https://github.com/MarlonJD/agent-isolation/commit/426d1920317f71627ccb8666787eefc2d8784170) on a Mac mini with an M2 Pro, 16 GiB RAM and macOS 27.3. The tools were Git 2.56.0, Python 3.14.6, Node 24.18.0 and npm 11.16.0.
+
+Each trial created two detached worktrees from the same commit in a fresh local Git repository. The generated TypeScript project had 261 tracked files, including 256 small modules and one entry point. Its ignored directories held 6,109 dependency files and 772 output files. The source checkout already had TypeScript 5.9.3, date-fns 4.4.0, Zod 4.6.7 and a successful incremental build. The npm download cache was warm. The benchmark ran offline.
+
+| Method | How both worktrees were prepared |
+| --- | --- |
+| npm ci | Run `git worktree add --detach` and then `npm ci --offline --ignore-scripts --no-audit --no-fund` in each checkout. |
+| Full copy | Add the Git worktrees and copy `node_modules` and `dist` with `cp -RP`. |
+| Manual APFS clone | Add the Git worktrees and clone both directories with `cp -cRP`. |
+| AgentIsolation | Call `workspace.assign` with two independent test keys. The helper finds the ignored directories and records each assignment. |
+
+The four methods each ran once in every position across four rounds. Each phase ran concurrently for both worktrees. The timer stopped when both finished. For each trial we added setup time to the time for the first edit and build. Each column uses its own median. The checkout-only time in the README is the median of all 12 plain Git checkout phases. The first `git status` ran after setup, with optional locks disabled. Status checks, result verification, disk sampling, Desktop and model startup are outside the totals.
+
+Manual APFS cloning took 2.10–2.89 s through the first build. AgentIsolation took 2.22–2.78 s. Their ranges overlap, so the small median difference does not establish a consistent speed advantage. In this comparison, only AgentIsolation selected the directories automatically and recorded which worktree to resume.
+
+Each of the 256 modules exported a function that added its module number (0–255) to the input. `src/index.ts` imported all functions, reduced them to a sum and called Zod and date-fns. Each session edited a marker string in that entry point. Both worktrees ran `node node_modules/typescript/bin/tsc -p tsconfig.json`. TypeScript compiled `src/` to `dist/` with ES2022, CommonJS, strict checking, `skipLibCheck` and `esModuleInterop`. It emitted declarations and source maps and stored incremental state in `dist/cache.tsbuildinfo`. The npm install started with an empty output directory. The three reuse methods started with an existing build. The build time includes any benefit from the existing incremental cache.
+
+Disk usage is the change in allocated bytes on a dedicated APFS disk image from before worktree creation through the end of each phase. It includes indexes, session records, directories and other filesystem metadata. The original checkout and external caches are excluded. Changes in container free space agreed within 4 KiB.
+
+Both programs printed their own marker and the expected calculation in every trial. Git showed only the intended source edit. Edits to a dependency and the emitted JavaScript stayed private. The original source files, dependencies, outputs, index and refs stayed unchanged. Resuming both AgentIsolation sessions retained those edits and took a median of 0.15 s.
+
 ### Single worktree comparison
 
 One local run per method on a Mac mini used the same committed snapshot and the same 12 ignored directories as the [Desktop test](#integrated-automatic-cloning-in-desktop). The timings cover worktree preparation and Git registration. They exclude fixture creation, Desktop routing, model calls and application builds. Host load and cache state can affect results.

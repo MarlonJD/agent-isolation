@@ -5,20 +5,25 @@
 **Run Codex and Claude Code in parallel without mixing edits.** In a shared checkout, the last save to `app.ts` can overwrite your draft. AgentIsolation gives each session its own Git worktree and diff on first edit, then reuses them when you return.
 
 - **APFS saves space on macOS.** Unchanged files share disk blocks. Each session can edit its own copy.
-- **Setup is faster than a full copy in the example below.** Plain Git starts sooner by skipping `node_modules` and build outputs.
-- **Fewer disk reads aren’t guaranteed.** AgentIsolation reads tracked files to verify them.
+- **Reuse existing dependencies and build outputs.** New worktrees can start with their own `node_modules` and `dist` directories.
+- **Verification still reads tracked files.** Disk space savings do not guarantee fewer reads.
 
-## Before and after
+## Benchmark
 
-One run per method on the same project and Mac mini, excluding Desktop and model startup.
+We made different edits to the same TypeScript file in two worktrees, then built both in parallel. Figures cover **both worktrees together** and show the median of four runs on an M2 Pro Mac mini.
 
-| New worktree | Ready in | Dependencies and build outputs |
-| --- | ---: | --- |
-| Plain Git | 1.28 s | Missing |
-| Git plus a full copy of dependencies and outputs | 35.29 s | Independent copies |
-| **AgentIsolation** | **8.08 s** | Independent files sharing unchanged blocks |
+| Method | Setup | Setup + first build | Extra disk after build |
+| --- | ---: | ---: | ---: |
+| Git + offline `npm ci` | 2.98 s | 3.94 s | 129.92 MiB |
+| Git + full copy | 2.95 s | 3.95 s | 129.79 MiB |
+| Git + manual APFS clone | 1.85 s | 2.76 s | 7.55 MiB |
+| **AgentIsolation** | **1.81 s** | **2.65 s** | **5.53 MiB** |
 
-In a separate Codex Desktop test, **three parallel sessions** took **71.4 s** to prepare. Each saw **849 MiB** of files. Together they used an estimated **95.7 MiB** of extra disk space, including metadata. [Test details](skills/workspace-isolation/APFS.md#single-worktree-comparison)
+- **Reusing packages and build outputs** cut total time by 32.9% and extra disk space by 95.7% versus installing from a warm npm cache.
+- **For source-only edits, plain Git was faster.** It opened both worktrees in 0.08 s without dependencies.
+- **Manual APFS cloning took about as long.** AgentIsolation also selected the directories automatically and resumed both sessions in 0.15 s with their edits intact.
+
+[Method](skills/workspace-isolation/APFS.md#typescript-benchmark) · [Raw data](benchmarks/node-macos.csv) · [Large Node project](skills/workspace-isolation/APFS.md#single-worktree-comparison) · [Rust and Go](skills/workspace-isolation/APFS.md#parallel-build-measurements)
 
 ## Setup
 
