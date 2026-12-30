@@ -1,43 +1,50 @@
 # AgentIsolation
 
-AgentIsolation gives each **Codex** thread or **Claude Code** session its own Git worktree on the first edit. Parallel sessions can change the same file without overwriting each other’s work or your local drafts. On macOS, APFS shares unchanged data, including eligible `node_modules` and `build` folders.
+## TL;DR
 
-## Setup and compatibility
+**Run Codex and Claude Code in parallel without mixing edits.** In a shared checkout, the last save to `app.ts` can overwrite your draft. AgentIsolation gives each session its own Git worktree and diff on first edit, then reuses them when you return.
+
+- **APFS saves space on macOS.** Unchanged files share disk blocks. Each session can edit its own copy.
+- **Setup is faster than a full copy in the example below.** Plain Git starts sooner by skipping `node_modules` and build outputs.
+- **Fewer disk reads aren’t guaranteed.** AgentIsolation reads tracked files to verify them.
+
+## Before and after
+
+One run per method on the same project and Mac mini, excluding Desktop and model startup.
+
+| New worktree | Ready in | Dependencies and build outputs |
+| --- | ---: | --- |
+| Plain Git | 1.28 s | Missing |
+| Git plus a full copy of dependencies and outputs | 35.29 s | Independent copies |
+| **AgentIsolation** | **8.08 s** | Independent files sharing unchanged blocks |
+
+In a separate Codex Desktop test, **three parallel sessions** took **71.4 s** to prepare. Each saw **849 MiB** of files. Together they used an estimated **95.7 MiB** of extra disk space, including metadata. [Test details](skills/workspace-isolation/APFS.md#single-worktree-comparison)
+
+## Setup
 
 Copy [`skills/workspace-isolation`](skills/workspace-isolation) to `.agents/skills/workspace-isolation/` in your project.
 
-| Client | Project setup | Verified on macOS |
+| Client | Setup | Verified on macOS |
 | --- | --- | --- |
-| Claude Code CLI | Add `@.agents/skills/workspace-isolation/SKILL.md` on its own line in `CLAUDE.md`. | Parallel sessions kept separate edits. Resuming a session recovered its file. |
-| Claude Code in Desktop | Use the same `CLAUDE.md`. Open the project in local Code mode with **Worktree** off. | `EnterWorktree` switched the working directory and the open **Changes** panel together. |
-| Codex CLI and Desktop | In `AGENTS.md`, tell Codex to follow `.agents/skills/workspace-isolation/SKILL.md` before editing. | Each thread kept its edits. Desktop review followed the worktree with the [optional setup](skills/workspace-isolation/desktop.md#codex-desktop). |
+| Claude Code CLI | Add `@.agents/skills/workspace-isolation/SKILL.md` on its own line in `CLAUDE.md`. | Parallel edits and session recovery |
+| Claude Code in Desktop | Same [Claude setup](skills/workspace-isolation/desktop.md#claude-code). Use local Code mode with **Worktree** off. | Working directory and **Changes** panel switch together |
+| Codex CLI and Desktop | In `AGENTS.md`, tell Codex to follow `.agents/skills/workspace-isolation/SKILL.md` before editing. | Separate edits per thread. Desktop review follows with [optional setup](skills/workspace-isolation/desktop.md#codex-desktop). |
 
-Claude Desktop needs no extra service. [Claude Code setup and permissions](skills/workspace-isolation/desktop.md#claude-code)
+To run [different package versions](skills/workspace-isolation/APFS.md#different-package-versions), install Node packages in each worktree. Python’s `.venv` isn’t cloned. Create one per worktree.
 
 ## How it compares
 
 | Tool | Preparing a worktree |
 | --- | --- |
-| [Codex](https://learn.chatgpt.com/docs/environments/git-worktrees) | Select ignored files with `.worktreeinclude` or run a [setup script](https://learn.chatgpt.com/docs/environments/local-environment). |
-| [Claude Code](https://code.claude.com/docs/en/worktrees) | Copy selected files or [link directories](https://code.claude.com/docs/en/large-codebases) to a shared copy. |
-| [Worktrunk](https://worktrunk.dev/step/) | Run `wt step copy-ignored` directly or through a hook to share disk blocks on supported filesystems. |
-| **AgentIsolation** | On first edit, automatically clone eligible tracked files and recognized ignored folders on APFS. Each session can write independently. |
+| [Codex](https://learn.chatgpt.com/docs/environments/git-worktrees) | Select files with `.worktreeinclude` or run a [setup script](https://learn.chatgpt.com/docs/environments/local-environment). |
+| [Claude Code](https://code.claude.com/docs/en/worktrees) | Copy selected files or [link shared directories](https://code.claude.com/docs/en/large-codebases). |
+| [Worktrunk](https://worktrunk.dev/step/) | Run `wt step copy-ignored` directly or via a hook. Supported filesystems can share blocks. |
+| **AgentIsolation** | On first edit, automatically clone eligible files and ignored folders using APFS. |
 
-## Example · three agents on one project
+## Limits
 
-Three Codex sessions on a Mac mini edited the same project README, dependency README and compiled JavaScript file.
-
-| Action | Measured benefit |
-| --- | --- |
-| Open three worktrees | 849 MiB visible per session, with an estimated **95.7 MiB of extra disk space combined**. |
-| Edit all three files | **16 KiB** of private file data per session. The originals stayed unchanged. |
-| Resume each session | All three kept their own edits. Git showed only the project README. |
-
-## Trade-offs
-
-- Starting all three sessions in parallel took **71.4 seconds**. [Test details and disk estimates](skills/workspace-isolation/APFS.md)
-- The limit is four linked worktrees per repository. Automatic dependency cloning requires macOS and APFS.
-- Worktrees start from the last commit. Local drafts stay in the original checkout. Cached builds can be stale.
-- Git worktrees alone do not restrict access to other directories.
+- Up to four linked worktrees per repository, each starting from the last commit.
+- Automatic dependency cloning requires macOS and APFS. Cached builds can be stale.
+- Worktrees don’t restrict access to other directories.
 
 Copyright © 2026 Burak Karahan · [GNU GPL v3.0 only](LICENSE)

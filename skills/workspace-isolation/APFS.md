@@ -113,6 +113,26 @@ To estimate filesystem overhead, a separate, private APFS disk image held the sa
 
 The post-build dependency tree cost about 24.8 MiB in filesystem records even though APFS reported zero private file data at creation. Build tools can rewrite many files later. A shared writable directory symlink would allow changes to reach the original checkout. Reusing project caches also requires checking embedded absolute paths, secrets and compatibility with the selected commit.
 
+### Single worktree comparison
+
+One local run per method on a Mac mini used the same committed snapshot and the same 12 ignored directories as the [Desktop test](#integrated-automatic-cloning-in-desktop). The timings cover worktree preparation and Git registration. They exclude fixture creation, Desktop routing, model calls and application builds. Host load and cache state can affect results.
+
+| Method | Time | Private regular file data at creation |
+| --- | ---: | ---: |
+| `git worktree add --detach` with tracked files only | 1.28 s | 189.18 MiB |
+| Same Git worktree plus independent copies of all 12 directories using `cp -RP` | 35.29 s | 1,030.72 MiB |
+| AgentIsolation with all 12 directories | 8.08 s | 0 B |
+
+The full-copy time adds 34.01 s of copying to the Git checkout. This comparison uses ordinary independent copies. Other tools can also use APFS clones. The last column measures private file blocks before edits and excludes links, Git records and filesystem metadata. The [three-session estimate below](#integrated-automatic-cloning-in-desktop) includes these costs.
+
+AgentIsolation spent 6.07 s preparing dependencies and outputs. Reusing the same assignment took 0.07 s. In a separate instrumented run, content verification read 182.14 MiB across 3,335 tracked files. That counts bytes read by the verifier. Filesystem caching and additional Git reads make physical disk traffic a separate measurement.
+
+### Different package versions
+
+Two worktrees can run different versions of the same package. Install dependencies from the project directory inside each worktree. For Python, create a local environment with `python3 -m venv .venv` in each worktree and use its `.venv/bin/python` to install and run packages.
+
+In a local test, the APFS helper cloned two copies of an ignored `node_modules` directory containing `semver` 6.3.1. It skipped the ignored `.venv`. An offline npm upgrade changed only the second copy to 7.8.5. The source and first copy kept 6.3.1. Separate Python environments used `idna` 3.19 and 3.22. All four processes ran concurrently, loaded packages from their own worktrees and passed version comparison or domain name conversion checks. Both worktrees used the same Node and Python runtimes.
+
 ### Integrated automatic cloning in Desktop
 
 Three new persistent Desktop threads started together on a Mac mini. They shared a private scratch repository built from a committed pnpm monorepo and pre-existing local dependencies and outputs. The fixture also included a worker compiled into an ignored `build/` directory. Each thread's own shell ran the installed preparation command once with the host's session identity. No artifact list or target path was supplied. A second client verified the thread directory, local environment directory and a single worktree attachment. The app-server was already running. The timings exclude initial fixture creation, compilation, a model response and visual rendering of the review panel.
