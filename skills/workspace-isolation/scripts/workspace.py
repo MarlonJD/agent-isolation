@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -341,6 +342,95 @@ def add_worktree(primary, dest, base, lock, timing):
         return storage
 
 
+def python_dependencies(root, inputs):
+    if "uv.lock" in inputs:
+        require("pyproject.toml" in inputs, "uv.lock requires pyproject.toml")
+        return "uv.lock"
+    if "requirements.txt" in inputs:
+        return "requirements.txt"
+    if "pyproject.toml" in inputs:
+        require(sys.version_info >= (3, 11), "Run prepare with Python 3.11+ to read pyproject.toml")
+        import tomllib
+
+        project = tomllib.loads((root / "pyproject.toml").read_text()).get("project", {})
+        require(isinstance(project, dict), "Invalid pyproject.toml project table")
+        if project.get("dependencies"):
+            return "pyproject.toml"
+    return None
+
+
+def create_venv(root, stage, inputs):
+    uv = shutil.which("uv")
+    require(uv, "Python worktrees require uv on PATH")
+    source = python_dependencies(root, inputs)
+    # A caller may itself run under uv run. Never inherit its install target.
+    allowed = {"UV_CACHE_DIR", "UV_PYTHON_INSTALL_DIR", "UV_OFFLINE", "UV_FIND_LINKS",
+               "UV_NO_INDEX", "UV_INDEX", "UV_DEFAULT_INDEX", "UV_INDEX_URL",
+               "UV_EXTRA_INDEX_URL"}
+    env = {k: v for k, v in os.environ.items() if (not k.startswith("UV_") or k in allowed)
+           and k not in ("VIRTUAL_ENV", "CONDA_PREFIX", "PYTHONHOME", "PYTHONPATH")}
+    env.setdefault("UV_OFFLINE", "1")
+    env["UV_PROJECT_ENVIRONMENT"] = str(stage)
+
+    def run(*args):
+        cmd = [os.path.abspath(uv), "--no-config", "--no-python-downloads", *args]
+        proc = subprocess.run(cmd, cwd=root, env=env, capture_output=True)
+        # Index URLs and credentials can appear in uv diagnostics.
+        require(proc.returncode == 0, "uv " + args[0] + " failed. Check the installed "
+                "Python version, lockfile and cached wheels. Retry prepare in " + str(root))
+
+    args = ["venv", "--relocatable", "--prompt", ".venv"]
+    if "pyproject.toml" not in inputs:
+        args.append("--no-project")
+    if ".python-version" in inputs:
+        version = (root / ".python-version").read_text().strip()
+        require(version and "/" not in version and "\n" not in version,
+                "Expected one Python version in .python-version")
+        args.extend(["--python", version])
+    run(*args, str(stage))
+    options = ["--link-mode", "clone", "--no-build", "--no-editable"]
+    if source == "uv.lock":
+        run("sync", "--locked", "--no-install-local", *options)
+    elif source:
+        run("pip", "install", "--python", str(stage / "bin/python"), *options, "-r", source)
+    require(stage.resolve() == stage and (stage / "bin/python").is_file()
+            and "relocatable = true" in (stage / "pyvenv.cfg").read_text().splitlines(),
+            "uv did not create a relocatable environment")
+    return source
+
+
+def prepare_python(root):
+    """Publish a private environment once, even if two callers resume together."""
+    manifests = ("uv.lock", "pyproject.toml", "requirements.txt", ".python-version")
+    inputs = {name for name in manifests if os.path.lexists(root / name)}
+    if not inputs and not any(path.is_file() for path in root.glob("*.py")):
+        return None
+
+    target = root / ".venv"
+    result = {"path": str(target), "interpreter": str(target / "bin/python")}
+    with directory_fd(root) as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        require(root.resolve() == root, "Workspace path changed")
+        require(not git(root, "ls-files", "--", ".venv"), "Refusing a tracked .venv")
+        if os.path.lexists(target):
+            require(target.resolve() == target and (target / "pyvenv.cfg").is_file()
+                    and not (target / "pyvenv.cfg").is_symlink()
+                    and not (target / "bin").is_symlink() and not (target / "lib").is_symlink()
+                    and (target / "bin/python").is_file(), "Unsafe or incomplete .venv")
+            return {**result, "status": "reused"}
+
+        for name in inputs:
+            require(not (root / name).is_symlink() and (root / name).is_file(),
+                    "Expected a regular file for " + name)
+        with tempfile.TemporaryDirectory(dir=root, prefix=".prepare-python-") as tmp:
+            stage = Path(tmp) / ".venv"
+            source = create_venv(root, stage, inputs)
+            require(root.resolve() == root and not os.path.lexists(target),
+                    "Workspace or .venv changed during setup")
+            stage.rename(target)
+        return {**result, "status": "created", "dependencies": source}
+
+
 def desktop_socket(url):
     match = re.fullmatch(r"ws\+unix://localhost(/[^:?#]+):/rpc", url)
     require(match, "Expected a local Codex app-server Unix socket")
@@ -514,7 +604,14 @@ def assign(here, owner, mode, *, host="codex"):
         if "storage" in data:
             result["storage"] = data["storage"]
         result["timingMs"] = timing
-        return result
+    # Dependency resolution must not hold the repository-wide registration lock.
+    if mode == "prepare":
+        start = time.monotonic()
+        python = prepare_python(dest)
+        if python is not None:
+            result["python"] = python
+            timing["python"] = elapsed(start)
+    return result
 
 
 def resolve(host, mode):

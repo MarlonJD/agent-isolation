@@ -129,9 +129,28 @@ AgentIsolation spent 6.07 s preparing dependencies and outputs. Reusing the same
 
 ### Different package versions
 
-Two worktrees can run different versions of the same package. Install dependencies from the project directory inside each worktree. For Python, create a local environment with `python3 -m venv .venv` in each worktree and use its `.venv/bin/python` to install and run packages.
+**Node.** A local test cloned an ignored `node_modules` containing `semver` 6.3.1 twice. Upgrading one copy to 7.8.5 left the other copy and the original at 6.3.1.
 
-In a local test, the APFS helper cloned two copies of an ignored `node_modules` directory containing `semver` 6.3.1. It skipped the ignored `.venv`. An offline npm upgrade changed only the second copy to 7.8.5. The source and first copy kept 6.3.1. Separate Python environments used `idna` 3.19 and 3.22. All four processes ran concurrently, loaded packages from their own worktrees and passed version comparison or domain name conversion checks. Both worktrees used the same Node and Python runtimes.
+**Python.** On `prepare`, both clients check the worktree root for `pyproject.toml`, `uv.lock`, `requirements.txt`, `.python-version` or a `.py` file. Install `uv` and a compatible Python interpreter first. Running the helper with Python 3.11 or later allows it to read unlocked project metadata. The worktree can use a different interpreter.
+
+- The helper creates a [relocatable environment](https://docs.astral.sh/uv/reference/cli/#uv-venv--relocatable) in a temporary folder within that worktree. It requests [copy-on-write installation](https://docs.astral.sh/uv/reference/settings/#link-mode) from the shared uv cache. Keep the cache on the same APFS volume for space savings.
+- The first matching source wins. A project with `uv.lock` uses [locked sync](https://docs.astral.sh/uv/concepts/projects/sync/) for third-party dependencies. Otherwise uv installs from `requirements.txt` or static `[project].dependencies` in `pyproject.toml`. Script-only projects start with an empty environment.
+- Setup defaults to offline mode, uses local wheels or the cache, and disables source builds and editable installs. It does not download Python. Set `UV_OFFLINE=0` for a trusted project to allow package downloads. The helper skips uv configuration files, so pass private index settings through the environment if needed.
+- A successful install publishes `.venv` by rename. A failed install leaves the Git assignment available for a retry. `locate` never prepares an environment. Later calls to `prepare` preserve existing package versions. Use the returned `python.interpreter` or `.venv/bin/python` inside the worktree. To change a package in one session, run `uv pip install --python .venv/bin/python --link-mode clone 'package==version'` there.
+
+#### Python measurements on a Mac mini
+
+A small Git project pinned NumPy 2.5.3, Pillow 13.0.0 and Pygments 2.21.1 with Python 3.12.14 and uv 0.12.6. Five runs used local wheels without downloads. Each started with a fresh uv cache, prepared a second worktree using that cache and resumed the second session. Times are medians. The full command includes interpreter startup, Git operations and Python preparation. It excludes Desktop and model startup.
+
+| Operation | Full command | Python step | Extra APFS space |
+| --- | ---: | ---: | ---: |
+| First worktree including a new uv cache | 403 ms | 202 ms | 40.18 MiB |
+| Another worktree with the same dependencies | 285 ms | 78 ms | 0.78 MiB |
+| Resume | 140 ms | 7 ms | No measurable increase |
+
+Disk figures come from a separate APFS volume, including Git records and filesystem metadata. Two additional worktrees each used 0.78 MiB. Both volume usage and container free space agreed. A plain Git worktree with the same wheels installed using pip without bytecode compilation added 39.41 MiB. These figures exclude the original checkout, the interpreter and wheel archives.
+
+The worktrees shared 1,388 nonempty package files by APFS clone ID, with distinct inodes. Updating only one environment to NumPy 2.5.5 added 22.53 MiB including the cached new version. Concurrent processes loaded their own packages after resume. A private edit to a Pygments file allocated 4 KiB and left the other copies unchanged.
 
 ### Integrated automatic cloning in Desktop
 
