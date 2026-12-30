@@ -27,6 +27,13 @@ RESERVED = (POOL, str(CLAUDE_POOL))
 RESERVED_PREFIXES = tuple(p + "/" for p in RESERVED)
 LIMIT = 4
 BATCH_SIZE = 128
+# Empty tuples need no sibling manifest. Other roots require a committed sibling.
+ARTIFACT_MANIFESTS = {
+    "node_modules": (), "build": (),
+    "dist": ("package.json",), ".nuxt": ("package.json",), ".output": ("package.json",),
+    "target": ("Cargo.toml",),
+    "vendor": ("go.mod", "go.work"),
+}
 # Darwin sys/fcntl.h and sys/clonefile.h. The system Python lacks O_NOFOLLOW_ANY.
 O_NOFOLLOW_ANY = 0x20000000
 CLONE_NOFOLLOW_ANY = 0x0008
@@ -119,6 +126,8 @@ def materialize(primary, stage, index, base):
                    if mode in ("100644", "100755") and "/" in p}:
         (stage / parent).mkdir(parents=True, exist_ok=True)
 
+    cargo = any(p == "Cargo.toml" or p.endswith("/Cargo.toml") for p in paths)
+
     def batch(entries):
         checkout = []
         for path, (mode, oid) in entries:
@@ -126,6 +135,10 @@ def materialize(primary, stage, index, base):
             if (mode not in ("100644", "100755") or path in convert or
                     not clone_blob(libc, source_fd, target_fd, name, mode, oid)):
                 checkout.append(name + b"\0")
+            elif cargo and path.endswith(".rs"):
+                # clonefile preserves mtimes. Give local Rust sources checkout times
+                # so Cargo rechecks binaries that can embed CARGO_MANIFEST_DIR.
+                os.utime(name, dir_fd=target_fd, follow_symlinks=False)
         return checkout
 
     # Pin both roots once per preparation, avoiding repeated resolution of
@@ -202,13 +215,16 @@ def artifact_roots(primary, stage):
         if (POOL in path.parts or ".git" in path.parts or not path.parts
                 or path.is_relative_to(CLAUDE_WORKTREES)):
             continue
+        manifests = ARTIFACT_MANIFESTS.get(path.name)
+        if manifests is None:
+            continue
         parent = stage / path.parent
-        if path.name not in ("node_modules", "build"):
-            if path.name not in ("dist", ".nuxt", ".output") or not (parent / "package.json").is_file():
-                continue
         # A tracked file or directory always wins. Never create untracked parents.
-        if (not parent.is_dir() or parent.resolve() != parent
+        if (parent.resolve() != parent or not parent.is_dir()
                 or os.path.lexists(stage / path)):
+            continue
+        if manifests and not any(not (parent / m).is_symlink() and (parent / m).is_file()
+                                 for m in manifests):
             continue
         roots.append(str(path))
     return roots

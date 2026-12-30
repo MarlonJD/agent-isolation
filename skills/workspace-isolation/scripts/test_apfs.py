@@ -204,6 +204,38 @@ class APFSCheckoutTest(unittest.TestCase):
         self.assertEqual((self.source / "build/file").read_bytes(), b"original")
         self.assertEqual((self.source / ".git/index").read_bytes(), before)
 
+    def test_rust_and_go_caches_require_committed_sibling_manifests(self):
+        ignored = b"target/\nvendor/\n"
+        (self.source / ".gitignore").write_bytes(ignored)
+        for name in ("target", "vendor"):
+            (self.source / name).mkdir()
+            (self.source / name / "data").write_bytes(b"original")
+        for name in ("Cargo.toml", "go.mod"):
+            (self.source / name).write_bytes(b"untracked")
+        base = self.tree([(".gitignore", "100644", ignored),
+                          ("Cargo.toml", "120000", b"go.work"),
+                          ("go.work", "100644", b"go 1.23\n")])
+        self.git("read-tree", base)
+        workspace.materialize(self.source, self.stage, self.index, base)
+        report = workspace.clone_artifacts(self.source, self.stage, self.index)
+        self.assertEqual(report["paths"], ["vendor"])
+        self.assertFalse((self.stage / "target").exists())
+        (self.stage / "vendor/data").write_bytes(b"private")
+        self.assertEqual((self.source / "vendor/data").read_bytes(), b"original")
+
+    def test_tracked_vendor_wins_and_unrelated_directories_are_skipped(self):
+        (self.source / ".gitignore").write_bytes(b"target/\nvendor/\n")
+        for name in ("vendor", "target"):
+            (self.source / name).mkdir()
+            (self.source / name / "local").write_bytes(b"local")
+        self.assertEqual(workspace.artifact_roots(self.source, self.stage), [])
+        (self.stage / "go.mod").write_bytes(b"module example.org/app\n")
+        (self.stage / "vendor").mkdir()
+        (self.stage / "vendor/modules.txt").write_bytes(b"tracked")
+        self.assertEqual(workspace.artifact_roots(self.source, self.stage), [])
+        (self.stage / "Cargo.toml").write_bytes(b"[workspace]\n")
+        self.assertEqual(workspace.artifact_roots(self.source, self.stage), ["target"])
+
     def test_unignored_and_tracked_paths_are_never_overlaid(self):
         base = self.ignored_base(b"build/\n")
         (self.source / "node_modules").mkdir()

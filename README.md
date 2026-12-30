@@ -30,7 +30,7 @@ Copy [`skills/workspace-isolation`](skills/workspace-isolation) to `.agents/skil
 | Claude Code in Desktop | Same [Claude setup](skills/workspace-isolation/desktop.md#claude-code). Use local Code mode with **Worktree** off. | Working directory and **Changes** panel switch together |
 | Codex CLI and Desktop | In `AGENTS.md`, tell Codex to follow `.agents/skills/workspace-isolation/SKILL.md` before editing. | Separate edits per thread. Desktop review follows with [optional setup](skills/workspace-isolation/desktop.md#codex-desktop). |
 
-**Python projects** get a private `.venv` per worktree using `uv`. Setup uses cached wheels by default. [Supported files, package versions and measurements](skills/workspace-isolation/APFS.md#different-package-versions)
+**Python** gets a [private `.venv` with `uv`](skills/workspace-isolation/APFS.md#different-package-versions), using cached wheels by default. On APFS, **Rust and Go** can [reuse ignored `target/` and `vendor/`](skills/workspace-isolation/APFS.md#rust-and-go) with independent writes in each worktree.
 
 ## How it compares
 
@@ -44,7 +44,7 @@ Copy [`skills/workspace-isolation`](skills/workspace-isolation) to `.agents/skil
 ## Limits
 
 - Up to four linked worktrees per repository, each starting from the last commit.
-- Cloning Node dependencies and build outputs requires macOS and APFS. Cached builds can be stale.
+- Cloning ignored directories requires macOS and APFS. Rebuild before running cached binaries.
 - Worktrees don’t restrict access to other directories.
 
 Copyright © 2026 Burak Karahan · [GNU GPL v3.0 only](LICENSE)

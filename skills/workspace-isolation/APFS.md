@@ -20,6 +20,38 @@ Four workers clone independent packages and build directories with Darwin clonef
 
 Only use trusted local projects. Ignored content can include stale code, embedded credentials or paths pointing to the primary checkout. Filename checks cannot detect arbitrary secrets. Keep the source dependencies and build outputs stable during creation. These are per-file snapshots without a guarantee of cross-file consistency. A lockfile change can require reinstalling dependencies or rebuilding. The helper does not rewrite application-specific caches, limit process access or manage external pnpm stores.
 
+### Rust and Go
+
+New worktrees also clone these existing, fully ignored directories, including in nested projects. The sibling manifest must be a regular file in the committed checkout.
+
+| Directory | Required sibling | How to use it |
+| --- | --- | --- |
+| Rust `target/` | `Cargo.toml` | Run `cargo build` before using the [cached output](https://doc.rust-lang.org/cargo/reference/build-cache.html). |
+| Go `vendor/` | `go.mod` or `go.work` | Use `go build -mod=vendor` with the matching [module](https://go.dev/ref/mod#vendoring) or [workspace](https://go.dev/ref/mod#go-work-vendor). |
+
+APFS preserves timestamps. A cached Rust binary can still contain the primary checkout's path. For Cargo projects the helper gives cloned, tracked `.rs` files fresh timestamps in the new worktree so Cargo rechecks local code. Custom build scripts may need a clean build. Keep Cargo output paths and Go workspace selection local to each worktree. The helper leaves toolchain settings and global caches alone.
+
+Tracked vendor trees come from Git. The helper never generates missing Cargo outputs or Go dependencies and preserves existing worktrees. Regenerate vendored dependencies in the worktree if the module or workspace changes.
+
+#### Parallel build measurements
+
+On an Apple silicon Mac mini, three trials each started with a fresh sample repository, two detached worktrees and four parallel offline builds. The Rust binary used `regex` 1.11.1 and printed its compile-time project path. The Go program used `golang.org/x/text` v0.45.0. Each source checkout had a 75.08 MiB `target/` and 1.44 MiB `vendor/`. Tools were Cargo and rustc 1.101.0 and Go 1.27.1.
+
+| Both worktrees together | AgentIsolation | Plain Git |
+| --- | ---: | ---: |
+| Preparation including Git registration | 0.341 s | 0.038 s |
+| Additional disk space after preparation | 0.30 MiB | 0.16 MiB |
+| Preparation plus first parallel builds | 1.05 s | 3.14 s |
+| Additional disk space including first builds | 20.05 MiB | 147.32 MiB |
+
+Each row reports the median of three trials. The helper prepared the two sessions concurrently. The control ran two sequential `git worktree add --detach` commands, then regenerated `vendor/` before each Go build and compiled Rust dependencies from scratch. Both methods used the same populated external caches. Timings exclude measurements, application launches, Desktop and model startup.
+
+Disk figures use the change in allocated space on a separate APFS volume, including Git records and filesystem metadata. They exclude the seed checkout and external caches. In every new AgentIsolation worktree, all 232 nonempty files in the two directories had separate inodes, matching source clone IDs and zero initial private data bytes. Two ordinary byte copies of the directories alone took 154.32 MiB.
+
+Cargo reused five dependencies and rebuilt the application with its own worktree path. After separate edits to Rust sources and the same vendored Go file, parallel rebuilds took 0.36 s. Both programs produced session-specific results after resuming. The primary files, index and refs stayed unchanged.
+
+To repeat the offline isolation check on macOS with Go and Cargo installed, run `python3 -I -B -m unittest discover -s scripts -p test_rust_go.py` from this directory. The test uses a local Go module and a dependency-free Rust binary. It does not perform the volume benchmark.
+
 ## Local verification
 
 From the directory containing this file, run the following command on macOS with a trusted local Git checkout that has at least one cloneable file of 8 KiB or more.
