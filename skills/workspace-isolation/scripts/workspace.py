@@ -20,6 +20,10 @@ import time
 
 IDS = {"codex": "CODEX_THREAD_ID", "claude": "CLAUDE_CODE_SESSION_ID"}
 POOL = ".session-worktrees"
+CLAUDE_WORKTREES = Path(".claude/worktrees")
+CLAUDE_POOL = CLAUDE_WORKTREES / POOL
+RESERVED = (POOL, str(CLAUDE_POOL))
+RESERVED_PREFIXES = tuple(p + "/" for p in RESERVED)
 LIMIT = 4
 BATCH_SIZE = 128
 # Darwin sys/fcntl.h and sys/clonefile.h. The system Python lacks O_NOFOLLOW_ANY.
@@ -96,7 +100,8 @@ def materialize(primary, stage, index, base):
         if entry:
             fields, path = entry.split("\t", 1)
             mode, oid, _ = fields.split()
-            require(path.split("/", 1)[0] != POOL, "Reserved path in base tree")
+            require(path not in RESERVED and not path.startswith(RESERVED_PREFIXES),
+                    "Reserved path in base tree")
             paths[path] = (mode, oid)
     # Git owns symlinks, submodules and content transformations such as LFS and EOL.
     names = b"".join(os.fsencode(path) + b"\0" for path in paths)
@@ -193,7 +198,8 @@ def artifact_roots(primary, stage):
         if not name.endswith("/"):
             continue
         path = Path(name)
-        if POOL in path.parts or ".git" in path.parts or not path.parts:
+        if (POOL in path.parts or ".git" in path.parts or not path.parts
+                or path.is_relative_to(CLAUDE_WORKTREES)):
             continue
         parent = stage / path.parent
         if path.name not in ("node_modules", "build"):
@@ -295,8 +301,8 @@ def add_worktree(primary, dest, base, lock, timing):
         git(primary, "worktree", "add", "--quiet", "--detach", str(dest), base)
         timing["registration"] = elapsed(start)
         return {"method": "git"}
-    # Lock the private staging directory before releasing the repository lock.
-    pool = dest.parent
+    # Both hosts reserve slots in one registry, even when their destinations differ.
+    pool = primary / POOL
     with tempfile.TemporaryDirectory(dir=pool, prefix=f".prepare-{dest.name}-") as tmp:
         stage = Path(tmp) / "tree"
         stage.mkdir()
@@ -313,8 +319,9 @@ def add_worktree(primary, dest, base, lock, timing):
                 wait = time.monotonic()
             timing["publishWait"] = elapsed(wait)
         # An unrelated Git process could have changed the checkout while we worked.
-        require(pool.resolve() == pool and stage.resolve() == stage, "Workspace path changed")
-        require(not os.path.lexists(dest) and not os.path.lexists(dest.with_suffix(".json")),
+        require(stage.resolve() == stage, "Workspace path changed")
+        check_pool(primary, dest.parent)
+        require(not os.path.lexists(dest) and not os.path.lexists(pool / (dest.name + ".json")),
                 "Workspace appeared during preparation")
         trees = listed(primary)
         require(dest not in trees and len(trees) - 1 < LIMIT, "Worktree unavailable")
@@ -423,52 +430,69 @@ def route_codex(sid, primary, workspace):
         raise RuntimeError("Shared Codex app-server connection failed or timed out") from error
 
 
-def assign(here, owner, mode):
+def check_pool(primary, pool):
+    require(pool.resolve() == pool and not pool.is_symlink(), "Unsafe workspace path")
+    if pool == primary / CLAUDE_POOL:
+        for parent in (pool.parent, pool.parent.parent):
+            require(not os.path.lexists(parent / ".git"), "Nested repository in workspace path")
+    if pool.exists():
+        marker = pool / ".gitignore"
+        require(marker.is_file() and not marker.is_symlink() and marker.read_bytes() == b"*\n"
+                and not os.path.lexists(pool / ".git"), "Unknown workspace directory")
+
+
+def assign(here, owner, mode, *, host="codex"):
+    require(host in IDS, "Unknown host")
     require(mode in ("locate", "prepare"), "Invalid workspace operation")
     require(re.fullmatch(r"[0-9a-f]{64}", owner), "Invalid workspace owner")
     primary = listed(here)[0].resolve()
     require((primary / ".git").is_dir(), "Expected a primary checkout")
     pool = primary / POOL
-    dest = pool / owner[:20]
-    require(here in (primary, dest), "Another worktree is already selected")
-    require(not pool.is_symlink() and not dest.is_symlink(), "Unsafe workspace path")
-    require(pool.resolve() == pool, "Unexpected workspace location")
+    key = owner[:20]
+    state = pool / (key + ".json")
+    target = primary / CLAUDE_POOL if host == "claude" else pool
 
     timing = {}
     with directory_fd(primary) as lock:
         start = time.monotonic()
         fcntl.flock(lock, fcntl.LOCK_EX)
         timing["registryWait"] = elapsed(start)
-        state = dest.with_suffix(".json")
-        marker = pool / ".gitignore"
         while True:
-            require(not pool.is_symlink() and not dest.is_symlink()
-                    and not state.is_symlink(), "Unsafe workspace path")
-            if pool.exists():
-                require(marker.is_file() and not marker.is_symlink()
-                        and marker.read_bytes() == b"*\n", "Unknown workspace directory")
+            check_pool(primary, pool)
+            require(not state.is_symlink() and (not state.exists() or state.is_file()),
+                    "Unsafe workspace path")
             new = not state.exists()
+            dest = target / key
+            if not new:
+                # A live session keeps its original assignment. Never move or duplicate it.
+                data = json.loads(state.read_text())
+                require(data["owner"] == owner and data["path"] in (str(dest), str(pool / key)),
+                        "Ownership mismatch")
+                dest = Path(data["path"])
+            require(here in (primary, dest), "Another worktree is already selected")
+            if dest.parent != pool:
+                check_pool(primary, dest.parent)
+            require(not dest.is_symlink(), "Unsafe workspace path")
             reserved = pending(pool, dest, lock) if new and pool.exists() else 0
             if reserved is not None:
                 break
         trees = listed(primary)
-        require(not git(primary, "ls-files", "--", POOL), "Reserved path is tracked")
+        roots = [pool] if dest.parent == pool else [pool, dest.parent]
+        require(not git(primary, "ls-files", "--", *roots), "Reserved path is tracked")
         if new:
             require(dest not in trees and not dest.exists(), "Unowned checkout, refusing reuse")
             if mode == "locate":
                 return {"workspace": None, "status": "read-only"}
             require(len(trees) - 1 + reserved < LIMIT, "Four worktrees in use, no automatic reassignment")
             base = git(primary, "rev-parse", "--verify", "HEAD^{commit}")
-            if not pool.exists():
-                pool.mkdir(mode=0o700)
-                with marker.open("x") as f:
-                    f.write("*\n")
+            for root in roots:
+                if not root.exists():
+                    root.mkdir(mode=0o700, parents=True)
+                    with (root / ".gitignore").open("x") as f:
+                        f.write("*\n")
             git(primary, "check-ignore", "--", str(dest))
             storage = add_worktree(primary, dest, base, lock, timing)
             data = {"owner": owner, "base": base, "path": str(dest), "storage": storage}
-        else:
-            data = json.loads(state.read_text())
-            require(data["owner"] == owner and data["path"] == str(dest), "Ownership mismatch")
 
         require(dest in listed(primary) and dest.is_dir(), "Missing session worktree")
         require(Path(git(dest, "rev-parse", "--show-toplevel")).resolve() == dest,
@@ -484,6 +508,9 @@ def assign(here, owner, mode):
                 json.dump(data, f)
         result = {"workspace": str(dest), "base": data["base"],
                   "status": "created" if new else "resumed"}
+        if host == "claude" and mode == "prepare" and here != dest:
+            # Claude must enter by path before any shell cd to switch its Changes panel.
+            result["next"] = {"tool": "EnterWorktree", "input": {"path": str(dest)}}
         if "storage" in data:
             result["storage"] = data["storage"]
         result["timingMs"] = timing
@@ -498,7 +525,7 @@ def resolve(host, mode):
                                            "GIT_COMMON_DIR")), "Unexpected Git environment")
     owner = hashlib.sha256((host + "/" + sid).encode()).hexdigest()
     here = Path(git(".", "rev-parse", "--show-toplevel")).resolve()
-    result = assign(here, owner, mode)
+    result = assign(here, owner, mode, host=host)
     # Other sessions can allocate while this thread waits for the Desktop server.
     if host == "codex" and mode == "prepare":
         dest = Path(result["workspace"])

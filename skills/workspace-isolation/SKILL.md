@@ -1,11 +1,11 @@
 ---
 name: workspace-isolation
-description: Isolate Git edits by Codex thread or Claude Code session, reuse the same private worktree on resume, and select it in Codex Desktop when connected to a shared local app-server.
+description: Isolate Git edits by Codex thread or Claude Code session, resume the same worktree and route the Desktop changes panel to it.
 ---
 
 # AgentIsolation
 
-After the one-time [Desktop setup](desktop.md) on macOS, open Desktop normally from the Dock. Never start another server from a thread.
+Only Codex Desktop needs the one-time [Desktop setup](desktop.md) on macOS. Never start another server from a thread.
 
 Run exactly one command at the project root before edits, selecting the current host. A Claude Code process launched by Codex must still choose Claude.
 
@@ -14,11 +14,19 @@ Run exactly one command at the project root before edits, selecting the current 
 
 The script obtains the session ID from the host. Never supply, invent or overwrite an ID. Use `locate` instead of `prepare` for read-only tasks. A read-only response with no workspace permits inspection of the source only.
 
+## Claude Code
+
+When `prepare` returns `next.tool` equal to `EnterWorktree`, call that built-in tool immediately with exactly `next.input` (only `path`). Load the tool first if deferred. A shell `cd` into the worktree before this call prevents the switch. Never use `name`, create another tree, or call `ExitWorktree`. When `next` is absent, keep the current assignment.
+
+Verify plain `pwd -P` and `git rev-parse --show-toplevel` both equal `workspace` before editing. Keep subsequent commands inside that worktree, including Git checks. Stop on a failed switch, path mismatch or denied approval. If a restricted CLI does not expose the tool at all, work only with explicit absolute paths and report that only file isolation is available.
+
+## Both clients
+
 On success use the absolute `workspace` in the JSON result as the project root for all operations, including tests and Git. Specify that working directory on each shell call. Use absolute paths in edits and patches. Check the resulting file in the assigned workspace. Do not open another chat.
 
 Codex `prepare` changes the loaded thread's working directory and registers the verified tree for Desktop review. The `desktop` field reports `updated`, `already-selected`, or `not-configured`. The running turn can still start commands in the previous directory. The next turn inherits the new default. With `not-configured`, use the returned path explicitly and report that Desktop routing is unavailable. Never claim visual verification from the helper output alone.
 
-`locate` only looks up an assignment. It never allocates a worktree or changes Desktop settings. Claude Code keeps its existing session routing.
+`locate` only looks up an assignment. It never allocates a worktree or changes Desktop settings.
 
 On macOS, new worktrees use [APFS copy-on-write](APFS.md) for eligible files automatically. This includes fully Git-ignored `node_modules` and `build` directories and package outputs (`dist`, `.nuxt`, `.output`) under committed parents. Check `storage.artifacts` for the paths and counts. Treat these local snapshots as caches. Verify dependency and build compatibility before relying on them. Reuse existing assignments as they are. Never retry a failed APFS clone with a full directory copy.
 

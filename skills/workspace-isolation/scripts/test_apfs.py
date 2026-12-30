@@ -224,10 +224,12 @@ class APFSCheckoutTest(unittest.TestCase):
             workspace.clone_artifacts(self.source, self.stage, self.index)
 
     def test_unsafe_artifacts_are_rejected_before_registration(self):
+        registry = self.source / workspace.POOL
+        registry.mkdir()
         base = self.ignored_base()
         out = self.source / "build"
         out.mkdir()
-        dest = self.stage / "registration"
+        dest = registry / "registration"
         initial = workspace.listed(self.source)
         with workspace.directory_fd(self.source) as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
@@ -240,13 +242,15 @@ class APFSCheckoutTest(unittest.TestCase):
             (out / ".env.production").write_bytes(b"private")
             with self.assertRaisesRegex(RuntimeError, "sensitive"):
                 workspace.add_worktree(self.source, dest, base, lock, {})
-        self.assertEqual(list(self.stage.iterdir()), [])
+        self.assertEqual(list(registry.iterdir()), [])
         self.assertEqual(workspace.listed(self.source), initial)
 
     def test_clone_failure_does_not_register_or_fall_back_to_a_full_copy(self):
+        registry = self.source / workspace.POOL
+        registry.mkdir()
         base = self.tree([("file", "100644", b"baseline")])
         (self.source / "file").write_bytes(b"baseline")
-        dest = self.stage / "registration"
+        dest = registry / "registration"
         initial = workspace.listed(self.source)
         failure = OSError(errno.ENOTSUP, "Cloning unavailable")
         with workspace.directory_fd(self.source) as lock:
@@ -254,5 +258,5 @@ class APFSCheckoutTest(unittest.TestCase):
             with patch.object(workspace, "clone_blob", side_effect=failure):
                 with self.assertRaisesRegex(OSError, "Cloning unavailable"):
                     workspace.add_worktree(self.source, dest, base, lock, {})
-        self.assertEqual(list(self.stage.iterdir()), [])
+        self.assertEqual(list(registry.iterdir()), [])
         self.assertEqual(workspace.listed(self.source), initial)
